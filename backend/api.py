@@ -36,6 +36,7 @@ from database import (
     activer_abonnement,
     valider_reference_paiement,
     verifier_premium,
+    trouver_abonnement,
     lister_abonnements,
     statistiques_abonnements
 )
@@ -558,8 +559,49 @@ def _resume_qualite_donnees(classement, non_partants=None):
     }
 
 
+def _premium_ou_admin(authorization: str | None, admin_key: str | None) -> bool:
+    """Autorise un administrateur ou un abonné ACTIF vérifié en base."""
+    if _admin_key_valide(admin_key):
+        return True
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return False
+    token = authorization[7:].strip()
+    try:
+        payload = verify_premium_token(token)
+        telephone = str(payload.get("telephone", "")).strip()
+        if not telephone:
+            return False
+        compte = verifier_premium(telephone)
+        return compte.get("statut") == "ACTIF" and bool(compte.get("date_fin"))
+    except HTTPException:
+        return False
+    except Exception:
+        return False
+
+
+def _retirer_donnees_premium(obj):
+    """Filtre récursivement les branches Premium pour les réponses publiques."""
+    cles_sensibles = {
+        "premium", "vip", "selection_premium", "ticket_premium",
+        "tickets_premium", "analyse_premium", "explication_premium",
+        "champ_reduit_premium", "quinte_premium", "quarte_premium",
+    }
+    if isinstance(obj, dict):
+        resultat = {}
+        for cle, valeur in obj.items():
+            nom = str(cle).lower()
+            if nom in cles_sensibles or ("premium" in nom and nom not in {"acces_premium"}):
+                continue
+            resultat[cle] = _retirer_donnees_premium(valeur)
+        return resultat
+    if isinstance(obj, list):
+        return [_retirer_donnees_premium(x) for x in obj]
+    return obj
+
+
 @router.get("/analyse")
-def analyse():
+def analyse(authorization: str | None = Header(default=None, alias="Authorization"),
+           x_admin_key: str | None = Header(default=None, alias="X-Admin-Key")):
 
     try:
 
@@ -803,6 +845,8 @@ def analyse():
                 "rÃ©elle du jour."
             )
 
+        if not _premium_ou_admin(authorization, x_admin_key):
+            reponse = _retirer_donnees_premium(reponse)
         return reponse
 
     except HTTPException:
@@ -1045,12 +1089,25 @@ def activation_premium(
 
 @router.get("/premium/{telephone}")
 def premium(
-    telephone: str
+    telephone: str,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
 ):
-
-    return verifier_premium(
-        telephone
-    )
+    # Le statut d'un compte n'est communiqué qu'à son détenteur (jeton lié
+    # au même numéro) ou à l'administrateur authentifié.
+    if _admin_key_valide(x_admin_key):
+        return verifier_premium(telephone)
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Authentification requise.")
+    payload = verify_premium_token(authorization[7:].strip())
+    numero_token = re.sub(r"\s+", "", str(payload.get("telephone", "")))
+    numero_demande = re.sub(r"\s+", "", telephone or "")
+    if not numero_token or not secrets.compare_digest(numero_token, numero_demande):
+        raise HTTPException(status_code=403, detail="Ce jeton ne correspond pas à ce compte.")
+    statut = verifier_premium(telephone)
+    if statut.get("statut") != "ACTIF":
+        raise HTTPException(status_code=403, detail="Abonnement inactif, expiré ou suspendu.")
+    return statut
 
 
 # =====================================
@@ -1297,7 +1354,9 @@ def api_export_pdf(data: dict):
 # =========================================================
 
 @router.post("/analyse/complete")
-def api_analyse_complete(payload: dict):
+def api_analyse_complete(payload: dict,
+                         authorization: str | None = Header(default=None, alias="Authorization"),
+                         x_admin_key: str | None = Header(default=None, alias="X-Admin-Key")):
     """
     Combine le moteur principal, le suivi des cotes, la presse et la météo 
     en une seule réponse structurée pour l'application.
@@ -1363,6 +1422,11 @@ def api_analyse_complete(payload: dict):
         print("Erreur modules complémentaires :", e)
 
     # Assemblage de la réponse globale
+    acces_protege = _premium_ou_admin(authorization, x_admin_key)
+    if not acces_protege:
+        res_moteur = _retirer_donnees_premium(res_moteur)
+        modules_complementaires = _retirer_donnees_premium(modules_complementaires)
+
     return {
         "status": "success",
         "message": "Analyse complète AZ Turf Pro effectuée",
@@ -1420,9 +1484,9 @@ def _auth_assistant(admin_key: str | None, authorization: str | None) -> str:
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         if token:
-            # Validation cryptographique réelle du jeton signé.
-            verify_premium_token(token)
-            return "premium"
+            # Signature + expiration + statut réel de l'abonnement en base.
+            if _premium_ou_admin(authorization, None):
+                return "premium"
 
     raise HTTPException(
         status_code=401,
