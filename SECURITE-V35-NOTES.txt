@@ -1,0 +1,42 @@
+AZ TURF PRO — CORRECTION DE SÉCURITÉ V35
+===========================================
+
+Fichier modifié : backend/api.py uniquement
+
+Route protégée :
+GET /api/analyse/pipeline-expert
+
+Comportement V35 :
+- Visiteur gratuit sans authentification valide : HTTP 401.
+- Abonné Premium : accès si le Bearer token est valide et si le compte
+  est reconnu ACTIF par le contrôle existant _premium_ou_admin().
+- Administrateur : accès si X-Admin-Key est valide selon le contrôle
+  existant _premium_ou_admin().
+
+Le contrôle d'accès est placé avant les imports des moteurs, le chargement
+de la course, les calculs experts et l'appel à enregistrer_pronostic().
+Un visiteur non autorisé ne déclenche donc pas le pipeline.
+
+Préservation :
+- Aucun changement aux moteurs, au format de réponse, aux calculs,
+  aux autres routes, à la base de données ou au frontend.
+- Les deux en-têtes sont exposés dans Swagger :
+  Authorization: Bearer <token Premium>
+  X-Admin-Key: <clé administrateur>
+
+Installation :
+Remplacer uniquement le fichier backend/api.py par celui fourni dans
+ce ZIP, puis redéployer le backend Render.
+
+Tests effectués ici :
+- Syntaxe Python vérifiée avec ast.parse : OK.
+- Modification limitée à la signature et au contrôle d'accès de
+  /api/analyse/pipeline-expert.
+- Aucun test d'intégration Render n'a été exécuté.
+- Aucun déploiement n'a été effectué.
+
+Après déploiement, vérifier dans /docs :
+1. Sans Authorization ni X-Admin-Key : HTTP 401.
+2. Avec un Bearer token d'un compte Premium actif : HTTP 200.
+3. Avec X-Admin-Key valide : HTTP 200.
+Ne jamais communiquer les tokens ou la clé administrateur dans le chat.
