@@ -875,7 +875,13 @@ def analyse(authorization: str | None = Header(default=None, alias="Authorizatio
 # ANALYSE D'UNE COURSE CHOISIE — ROUTE ADDITIVE
 # =====================================
 @router.get("/analyse/course")
-def analyse_course(date: str = None, reunion: str = None, course: str = None):
+def analyse_course(
+    date: str = None,
+    reunion: str = None,
+    course: str = None,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+):
     """Analyse une course précise du programme PMU avec le moteur AZ existant.
 
     Cette route additive ne change pas /api/analyse : elle charge uniquement
@@ -919,7 +925,7 @@ def analyse_course(date: str = None, reunion: str = None, course: str = None):
         classement = resultat["chevaux"]
         reunion_finale = course_data.get("reunion") or reunion_numero
         course_finale = course_data.get("course_numero") or course_numero
-        return {
+        reponse = {
             "message": "Analyse AZ Turf terminée",
             "source": "pmu_live",
             "donnees_demo": False,
@@ -950,6 +956,15 @@ def analyse_course(date: str = None, reunion: str = None, course: str = None):
                 classement, course_data.get("non_partants", [])
             )["effectif_evalue"],
         }
+
+        # V34 : les analyses gratuites restent publiques, mais les branches
+        # Premium sont filtrées côté serveur pour tout visiteur non autorisé.
+        # Le contrôle réutilise exactement la validation V33 : token signé,
+        # abonnement ACTIF vérifié en base, ou clé administrateur valide.
+        if not _premium_ou_admin(authorization, x_admin_key):
+            reponse = _retirer_donnees_premium(reponse)
+
+        return reponse
     except HTTPException:
         raise
     except Exception as erreur:
