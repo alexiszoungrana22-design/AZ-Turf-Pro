@@ -2121,7 +2121,19 @@ def classement_chevaux(limit: int = 10):
 # Chaque étape reste indépendante des scores AZ officiels.
 # =========================================================
 @router.get("/analyse/pipeline-expert")
-def analyse_pipeline_expert():
+def analyse_pipeline_expert(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+):
+    # V35 : réserver le pipeline expert aux abonnés Premium actifs
+    # et aux administrateurs. Le contrôle est exécuté AVANT tout calcul
+    # ou enregistrement afin qu'un visiteur gratuit ne déclenche aucun traitement.
+    if not _premium_ou_admin(authorization, x_admin_key):
+        raise HTTPException(
+            status_code=401,
+            detail="Accès réservé aux abonnés Premium actifs et aux administrateurs."
+        )
+
     try:
         from modules.engine_expert import analyser_course_expert, generer_avis_expert
         from modules.analyse_cheval_engine import comparer_chevaux
