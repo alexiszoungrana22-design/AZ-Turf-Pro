@@ -5,6 +5,7 @@
 # =====================================
 #
 # CORRECTIONS APPORTEES A CETTE VERSION (rien d'autre n'a change) :
+# V36 : /api/archive/courses est désormais réservé aux administrateurs.
 #
 # 1. charger_course() ne fige plus reunion="R1"/course_numero="C1"
 #    en dur : ces valeurs sont desormais laissees a
@@ -1808,10 +1809,25 @@ async def assistant_chat_stream(
 # ARCHIVE PERSISTANTE DES COURSES — additive, sans remplacer l'historique existant
 # =========================================================
 @router.get("/archive/courses")
-def archive_courses(limit: int = 100):
+def archive_courses(
+    limit: int = 100,
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+):
+    # V36 : l'archive complète contient des données internes AZ et Premium.
+    # Réserver sa consultation aux administrateurs. Le contrôle intervient
+    # AVANT toute lecture de la base d'archives.
+    _require_admin(x_admin_key)
+
     try:
         from archive_store import lire_archive
-        return {"status": "success", "total": len(lire_archive(limit)), "courses": lire_archive(limit)}
+        courses = lire_archive(limit)
+        return {
+            "status": "success",
+            "total": len(courses),
+            "courses": courses,
+        }
+    except HTTPException:
+        raise
     except Exception as erreur:
         raise HTTPException(status_code=500, detail=f"Erreur archive : {erreur}")
 
