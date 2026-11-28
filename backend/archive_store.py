@@ -191,7 +191,8 @@ def lire_archive_pour_validation(limit: int = 5000) -> list[dict]:
     """Lit les courses terminées dans l'ordre chronologique.
 
     Les dates sont normalisées en Python afin de ne pas exclure les archives
-    historiques dont la date n'est pas strictement au format ISO.
+    historiques dont la date n'est pas strictement au format ISO, notamment
+    le format compact JJMMAAAA utilisé par les archives AZ Turf Pro.
     Lecture seule : aucune donnée PostgreSQL n'est modifiée.
     """
     from datetime import date
@@ -203,7 +204,7 @@ def lire_archive_pour_validation(limit: int = 5000) -> list[dict]:
         if not texte:
             return None
         candidats = (texte[:10], texte)
-        formats = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y%m%d")
+        formats = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y%m%d", "%d%m%Y")
         for candidat in candidats:
             for fmt in formats:
                 try:
