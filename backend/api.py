@@ -1274,7 +1274,17 @@ def debug_journal():
 # redeploiement - l'historique ne survit alors pas dans le temps.
 
 @router.get("/historique")
-def historique():
+def historique(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+):
+    # Cette ancienne route peut déclencher le rattrapage PMU et des écritures.
+    # Le contrôle d'accès doit donc précéder toute lecture ou synchronisation.
+    if not _premium_ou_admin(authorization, x_admin_key):
+        raise HTTPException(
+            status_code=403,
+            detail="Accès réservé aux abonnés Premium actifs et aux administrateurs.",
+        )
 
     try:
 
@@ -1840,6 +1850,32 @@ def archive_courses(
     except Exception as erreur:
         raise HTTPException(status_code=500, detail=f"Erreur archive : {erreur}")
 
+@router.get("/archive/historique")
+def archive_historique(
+    limit: int = 100,
+    offset: int = 0,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+):
+    """Consultation de l'historique en lecture seule pour Premium actif/admin.
+
+    Le format audit exclut tickets_json et conserve les champs nécessaires
+    à l'affichage de l'historique.
+    """
+    if not _premium_ou_admin(authorization, x_admin_key):
+        raise HTTPException(
+            status_code=403,
+            detail="Accès réservé aux abonnés Premium actifs et aux administrateurs.",
+        )
+    try:
+        from archive_export import exporter_archive
+        return exporter_archive(limit=limit, offset=offset, format_export="audit")
+    except HTTPException:
+        raise
+    except Exception as erreur:
+        raise HTTPException(status_code=500, detail=f"Erreur historique archive : {erreur}")
+
+
 @router.get("/archive/diagnostic")
 def archive_diagnostic():
     import os as _os
@@ -2011,7 +2047,15 @@ def archive_calibration_etat():
 #                                 un taux de courses "touchées".
 # =========================================================
 @router.get("/archive/performance")
-def archive_performance():
+def archive_performance(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+):
+    if not _premium_ou_admin(authorization, x_admin_key):
+        raise HTTPException(
+            status_code=403,
+            detail="Accès réservé aux abonnés Premium actifs et aux administrateurs.",
+        )
     try:
         from archive_store import lire_archive_performance
 
