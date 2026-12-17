@@ -79,6 +79,33 @@ def _numero_str(v):
     return texte or None
 
 
+def _numeros_non_partants(value):
+    """Retourne les numéros des non-partants déclarés dans l'archive."""
+    if isinstance(value, str):
+        import json
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            value = value.replace(";", "-").replace(",", "-").split("-")
+    if isinstance(value, dict):
+        for champ in ("non_partants", "numeros", "chevaux", "partants"):
+            if isinstance(value.get(champ), list):
+                value = value[champ]
+                break
+    if isinstance(value, (str, int, float)):
+        value = [value]
+    if not isinstance(value, (list, tuple, set)):
+        return set()
+    return {n for n in (_numero_str(v) for v in value) if n is not None}
+
+
+def _est_non_partant(cheval, numeros_non_partants):
+    statut = str(cheval.get("statut") or "").strip().upper().replace("-", "_").replace(" ", "_")
+    numero = _numero_str(cheval)
+    return (cheval.get("non_partant") is True or cheval.get("est_non_partant") is True
+            or statut in ("NP", "NON_PARTANT") or numero in numeros_non_partants)
+
+
 def _normaliser_liste(value, champs_enveloppe=()):
     if isinstance(value, str):
         import json
@@ -114,6 +141,8 @@ def calculer_calibration(lignes_archive, seuil_min=SEUIL_MIN_COURSES):
 
     for ligne in lignes_archive or []:
         chevaux = _normaliser_liste(ligne.get("chevaux_json"), ("chevaux", "partants", "runners"))
+        non_partants = _numeros_non_partants(ligne.get("non_partants_json"))
+        chevaux = [h for h in chevaux if isinstance(h, dict) and not _est_non_partant(h, non_partants)]
         arrivee = _normaliser_liste(ligne.get("arrivee_json"), ("arrivee", "ordre_arrivee", "ordre", "classement", "numeros"))
         chevaux_normalises = []
         for cheval in chevaux:
