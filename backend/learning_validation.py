@@ -70,6 +70,38 @@ def _liste_numeros(value):
     return sortie
 
 
+def _liste_non_partants(value):
+    """Normalise la liste des non-partants stockée séparément dans l'archive."""
+    valeurs = _json_value(value, [])
+    if isinstance(valeurs, dict):
+        for cle in ("non_partants", "numeros", "chevaux", "partants"):
+            if isinstance(valeurs.get(cle), (list, tuple)):
+                valeurs = valeurs[cle]
+                break
+    if isinstance(valeurs, str):
+        valeurs = valeurs.replace(";", "-").replace(",", "-").split("-")
+    if isinstance(valeurs, (str, int, float)):
+        valeurs = [valeurs]
+    if not isinstance(valeurs, (list, tuple, set)):
+        return set()
+    sortie = set()
+    for valeur in valeurs:
+        numero = _num(valeur)
+        if numero is not None:
+            sortie.add(numero)
+    return sortie
+
+
+def _est_non_partant(cheval, numeros_non_partants):
+    statut = str(cheval.get("statut") or "").strip().upper().replace("-", "_").replace(" ", "_")
+    return (
+        cheval.get("non_partant") is True
+        or cheval.get("est_non_partant") is True
+        or statut in {"NP", "NON_PARTANT"}
+        or cheval.get("numero") in numeros_non_partants
+    )
+
+
 def _liste_chevaux(value):
     value = _json_value(value, [])
     if isinstance(value, dict):
@@ -184,6 +216,11 @@ def _normaliser_lignes(lignes):
         row = dict(original)
         course = _course_dict(row.get("course_json"))
         chevaux = _liste_chevaux(row.get("chevaux_json"))
+        non_partants = _liste_non_partants(row.get("non_partants_json"))
+        # Les non-partants restent dans l'archive historique, mais ne doivent
+        # jamais être traités comme des chevaux battus pendant l'apprentissage
+        # ou la validation hors-échantillon.
+        chevaux = [h for h in chevaux if not _est_non_partant(h, non_partants)]
         arrivee = _liste_arrivee(row.get("arrivee_json"))
         date = _date_iso(row.get("date_course_normalisee") or row.get("date_course") or course.get("date") or course.get("date_course"))
         if not arrivee:

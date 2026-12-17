@@ -174,7 +174,7 @@ def lire_archive_pour_calibration(limit: int = 2000) -> list[dict]:
         _init(conn)
         with conn.cursor() as cur:
             cur.execute("""
-                SELECT course_key, chevaux_json, arrivee_json
+                SELECT course_key, chevaux_json, non_partants_json, arrivee_json
                 FROM az_course_archive
                 WHERE arrivee_json IS NOT NULL
                 ORDER BY created_at DESC
@@ -200,7 +200,8 @@ def lire_archive_pour_validation(limit: int = 5000) -> list[dict]:
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT id, course_key, date_course, reunion, course_numero,
-                       course_json, chevaux_json, selection_az_json, selection_premium_json,
+                       course_json, chevaux_json, non_partants_json,
+                       selection_az_json, selection_premium_json,
                        arrivee_json, created_at, updated_at
                 FROM az_course_archive
                 WHERE arrivee_json IS NOT NULL
