@@ -3,7 +3,7 @@
 # SOURCE PMU
 # Connexion aux donnees PMU reelles
 # =====================================
-# VERSION COMPLETE ET FIABILISEE
+# VERSION V38 - traçabilité des données réelles et des valeurs par défaut
 # Compatible avec api.py : charger_course_pmu(date, reunion=None, course_numero=None)
 
 import math
@@ -89,6 +89,44 @@ def limiter_score(valeur):
     except (TypeError, ValueError):
         return 5.0
     return max(0.0, min(10.0, valeur))
+
+
+# =====================================
+# TRAÇABILITÉ DES DONNÉES - V38
+# =====================================
+
+VERSION_SOURCE_PMU = "V41"
+
+
+def _nombre_reel(valeur):
+    """Convertit une valeur numérique sans confondre absence et zéro."""
+    if valeur is None or isinstance(valeur, bool):
+        return None
+    if isinstance(valeur, str):
+        valeur = valeur.strip().replace(" ", "").replace(",", ".")
+        if not valeur:
+            return None
+    try:
+        nombre = float(valeur)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(nombre):
+        return None
+    return nombre
+
+
+def _premiere_valeur_reelle(donnees, cles, minimum=None):
+    """Retourne (valeur, champ_source) sans fabriquer de valeur."""
+    if not isinstance(donnees, dict):
+        return None, None
+    for cle in cles:
+        valeur = _nombre_reel(donnees.get(cle))
+        if valeur is None:
+            continue
+        if minimum is not None and valeur < minimum:
+            continue
+        return valeur, cle
+    return None, None
 
 
 def extraire_positions(musique):
@@ -259,7 +297,8 @@ def _extraire_valeur_numerique(valeur):
     return None
 
 
-def obtenir_cote(participant):
+def obtenir_cote_avec_source(participant):
+    """Retourne la cote PMU brute et le champ exact qui l'a fournie."""
     for cle in (
         "dernierRapportDirect",
         "rapportDirect",
@@ -268,13 +307,15 @@ def obtenir_cote(participant):
         "cote",
         "rapport",
     ):
-        valeur = _extraire_valeur_numerique(
-            participant.get(cle)
-        )
-        if valeur is not None and valeur > 0:
-            return valeur
+        valeur = _extraire_valeur_numerique(participant.get(cle))
+        if valeur is not None and math.isfinite(valeur) and valeur > 0:
+            return valeur, cle
+    return None, None
 
-    return None
+
+def obtenir_cote(participant):
+    # Fonction historique conservée pour tous les modules existants.
+    return obtenir_cote_avec_source(participant)[0]
 
 
 # =====================================
@@ -301,7 +342,12 @@ def calculer_scores_cotes(participants):
         cote = obtenir_cote(participant)
 
         if cote is None:
-            resultats[numero] = {"score": 5.0, "cote": None}
+            resultats[numero] = {
+                "score": 5.0,
+                "cote": None,
+                "cote_reelle": False,
+                "source_cote": None,
+            }
             continue
 
         if maximum == minimum:
@@ -309,9 +355,12 @@ def calculer_scores_cotes(participants):
         else:
             score = ((maximum - cote) / (maximum - minimum)) * 10.0
 
+        _, source_cote = obtenir_cote_avec_source(participant)
         resultats[numero] = {
             "score": limiter_score(score),
             "cote": cote,
+            "cote_reelle": True,
+            "source_cote": source_cote,
         }
 
     return resultats
@@ -321,40 +370,50 @@ def calculer_scores_cotes(participants):
 # SCORES GAINS
 # =====================================
 
-def obtenir_gains(participant):
-    gains_data = participant.get("gainsParticipant", {})
+def obtenir_gains_avec_source(participant):
+    """Retourne les gains de carrière réels, ou None si le champ manque.
 
+    Un zéro explicitement transmis est conservé comme donnée réelle ; une
+    absence ne doit jamais être transformée en zéro ni pénaliser le cheval.
+    """
+    if not isinstance(participant, dict):
+        return None
+    gains_data = participant.get("gainsParticipant")
     if not isinstance(gains_data, dict):
-        gains_data = {}
+        return None
+    valeur = _nombre_reel(gains_data.get("gainsCarriere"))
+    return valeur if valeur is not None and valeur >= 0 else None
 
-    gains = gains_data.get("gainsCarriere", 0)
 
-    try:
-        return float(gains or 0)
-    except (TypeError, ValueError):
-        return 0.0
+def obtenir_gains(participant):
+    """Compatibilité historique : renvoie 0 si les gains sont absents."""
+    valeur = obtenir_gains_avec_source(participant)
+    return float(valeur) if valeur is not None else 0.0
 
 
 def calculer_scores_gains(participants):
-    valeurs = [obtenir_gains(p) for p in participants]
+    """Normalise uniquement les gains réellement fournis par PMU.
 
-    if not valeurs:
+    Les chevaux sans cette statistique sont absents du dictionnaire : le
+    transformateur leur attribue ensuite une valeur neutre 5/10 et conserve
+    l'information manquante dans les métadonnées.
+    """
+    valeurs_connues = [
+        valeur for p in participants
+        if (valeur := obtenir_gains_avec_source(p)) is not None
+    ]
+    if not valeurs_connues:
         return {}
 
-    minimum = min(valeurs)
-    maximum = max(valeurs)
+    minimum = min(valeurs_connues)
+    maximum = max(valeurs_connues)
     resultats = {}
-
     for participant in participants:
         numero = participant.get("numPmu")
-        gains = obtenir_gains(participant)
-
-        resultats[numero] = normaliser(
-            gains,
-            minimum,
-            maximum,
-        )
-
+        gains = obtenir_gains_avec_source(participant)
+        if numero is None or gains is None:
+            continue
+        resultats[numero] = normaliser(gains, minimum, maximum)
     return resultats
 
 
@@ -375,17 +434,24 @@ def obtenir_terrain(course):
 # EXTRACTION NOMBRE DE COURSES
 # =====================================
 
-def obtenir_nombre_courses(participant):
-    for cle in (
-        "nombreCourses",
-        "nombreCoursesCarriere",
-        "nbCourses",
-    ):
-        valeur = participant.get(cle)
-        if valeur not in (None, ""):
-            return valeur
+def obtenir_nombre_courses_avec_source(participant):
+    """Retourne (nombre, donnée_réelle, champ_source).
 
-    return 0
+    Un zéro explicitement transmis par PMU est une vraie information.
+    Une clé absente, vide ou illisible est une donnée manquante.
+    """
+    cles = ("nombreCourses", "nombreCoursesCarriere", "nbCourses")
+    valeur, source = _premiere_valeur_reelle(participant, cles, minimum=0)
+    if valeur is None:
+        return 0, False, None
+    if valeur.is_integer():
+        valeur = int(valeur)
+    return valeur, True, source
+
+
+def obtenir_nombre_courses(participant):
+    # Fonction historique conservée : 0 reste renvoyé si le champ est absent.
+    return obtenir_nombre_courses_avec_source(participant)[0]
 
 
 # =====================================
@@ -421,76 +487,110 @@ def transformer_participant(
 
     musique = participant.get("musique", "")
     performances = extraire_positions(musique)
-
     forme = calculer_forme(performances)
     regularite = calculer_regularite(performances)
-    # Suivi réel vs défaut, pour confiance_donnees (cahier des charges,
-    # section 6) : forme/régularité ne reposent sur une vraie donnée que
-    # si un historique de courses (musique) a pu être extrait.
     forme_reelle = bool(performances)
+    regularite_reelle = len(performances) >= 2
 
-    gains = scores_gains.get(numero, 5.0)
     gains_reel = numero in scores_gains
+    gains = scores_gains.get(numero, 5.0)
+    gains_carriere_brute = obtenir_gains_avec_source(participant)
 
     cote_data = scores_cotes.get(numero, {})
     cote = cote_data.get("score", 5.0)
     cote_brute = cote_data.get("cote")
-    # calculer_scores_cotes() renvoie {"score": 5.0, "cote": None} pour un
-    # cheval sans cote réelle : seul cote_brute indique si la cote existe
-    # vraiment, pas la présence d'un score (toujours renseigné).
-    cote_reelle = cote_brute is not None
+    cote_reelle = bool(cote_data.get("cote_reelle", cote_brute is not None))
+    source_cote = cote_data.get("source_cote") if cote_reelle else None
 
-    nombre_courses = obtenir_nombre_courses(participant)
-    experience = calculer_experience(nombre_courses)
+    nombre_courses, experience_reelle, source_experience = (
+        obtenir_nombre_courses_avec_source(participant)
+    )
+    # Une absence de statistique n'est pas synonyme de zéro course.
+    # Le zéro explicite reste une information réelle et conserve son score 0.
+    experience = calculer_experience(nombre_courses) if experience_reelle else 5.0
 
-    # Les scores internes restent sur 0-10. Les valeurs brutes sont conservées
-    # séparément afin de ne jamais afficher une cote normalisée comme une cote PMU.
-    #
-    # CORRECTION (cahier des charges, section 2 et 4) : "distance_score"
-    # et "terrain_score" étaient figés à 5.0 pour CHAQUE cheval de CHAQUE
-    # course, sans exception — aucune aptitude distance ou terrain n'est
-    # réellement calculable à partir des données PMU actuellement
-    # disponibles (pas d'historique de performance par distance/terrain
-    # par cheval). Plutôt que de simuler une analyse qui n'existe pas,
-    # ces deux critères ne sont plus fournis du tout ; scoring.py et
-    # value_analysis.py redistribuent leur poids sur les critères
-    # réellement mesurés.
+    # Distance et terrain individuels restent volontairement absents :
+    # les anciennes valeurs fictives à 5.0 ne sont pas réintroduites.
     jockey_score = 5.0
     jockey_score_reel = False
-
-    # Exploite une statistique réelle si la réponse du fournisseur la contient.
-    # Sinon, on garde la valeur neutre 5/10 et on signale l'absence de donnée.
+    taux_jockey_brut = None
+    source_jockey = None
     for cle in (
         "reussiteJockey", "reussiteDriver", "tauxReussiteJockey",
         "tauxReussiteDriver", "pourcentageReussiteJockey", "pourcentageReussiteDriver"
     ):
-        valeur = participant.get(cle)
-        if valeur not in (None, ""):
-            try:
-                jockey_score = limiter_score(float(valeur) / 10.0 if float(valeur) > 10 else float(valeur))
-                jockey_score_reel = True
-            except (TypeError, ValueError):
-                pass
+        valeur_brute = participant.get(cle)
+        valeur = _nombre_reel(valeur_brute)
+        if valeur is not None and valeur >= 0:
+            taux_jockey_brut = valeur
+            source_jockey = cle
+            jockey_score = limiter_score(valeur / 10.0 if valeur > 10 else valeur)
+            jockey_score_reel = True
             break
 
     terrain_info = obtenir_terrain(course)
 
-    # Corde (position au départ) — critère spécifique au Plat. Champ PMU réel :
-    # "placeCorde". Jusqu'ici jamais extrait : le bonus corde de scoring.py
-    # existait mais ne recevait jamais de valeur.
     corde = participant.get("placeCorde")
     try:
         corde = int(corde) if corde not in (None, "") else None
     except (TypeError, ValueError):
         corde = None
 
-    # Déferrage — critère spécifique au Trot (attelé et monté). Champ PMU réel :
-    # "deferre". Jusqu'ici jamais extrait : le bonus déferrage de scoring.py et
-    # engine.py existait mais ne recevait jamais de valeur. Le format exact
-    # (chaîne ou booléen selon les versions de l'API) n'étant pas garanti, la
-    # normalisation reste permissive plutôt que de supposer une orthographe
-    # précise — par mots-clés, jamais par correspondance exacte fragile.
     deferre = normaliser_deferrage(participant.get("deferre"))
+
+    gains_reels = gains_carriere_brute is not None
+
+    criteres_manquants = []
+    if not forme_reelle:
+        criteres_manquants.append("forme")
+    if not cote_reelle:
+        criteres_manquants.append("cote")
+    if not experience_reelle:
+        criteres_manquants.append("experience")
+    if not jockey_score_reel:
+        criteres_manquants.append("jockey_score")
+    if not gains_reel:
+        criteres_manquants.append("gains")
+
+    # La confiance historique reste inchangée pour ne pas modifier son sens
+    # dans les interfaces et classements déjà en production.
+    confiance_donnees = round(
+        (int(forme_reelle) + int(jockey_score_reel) + int(cote_reelle) + int(gains_reel)) / 4 * 100
+    )
+
+    confiance_donnees_criteres = round(
+        (int(forme_reelle) + int(cote_reelle) + int(experience_reelle) + int(jockey_score_reel)) / 4 * 100
+    )
+
+    tracabilite = {
+        "version": VERSION_SOURCE_PMU,
+        "source_course": "pmu_live",
+        "forme": {
+            "reelle": forme_reelle,
+            "source": "musique" if forme_reelle else None,
+            "musique_brute": musique if forme_reelle else None,
+            "nombre_performances": len(performances),
+        },
+        "regularite": {
+            "reelle": regularite_reelle,
+            "source": "musique" if regularite_reelle else None,
+        },
+        "cote": {
+            "reelle": cote_reelle,
+            "source": source_cote,
+            "valeur_brute": cote_brute,
+        },
+        "experience": {
+            "reelle": experience_reelle,
+            "source": source_experience,
+            "nombre_courses_brut": nombre_courses if experience_reelle else None,
+        },
+        "jockey": {
+            "score_reel": jockey_score_reel,
+            "source": source_jockey,
+            "taux_reussite_brut": taux_jockey_brut,
+        },
+    }
 
     return {
         "numero": numero,
@@ -502,34 +602,44 @@ def transformer_participant(
         "performances": performances,
         "forme": forme,
         "regularite": regularite,
-        # Scores 0-10 utilisés par scoring.py.
         "gains": gains,
         "jockey_score": jockey_score,
         "cote": cote,
-        # Données brutes : elles sont destinées à l'affichage et aux règles
-        # Premium/valeur, jamais à être confondues avec les scores.
         "cote_brute": cote_brute,
+        # Champ historique conservé au format numérique attendu par les
+        # anciens écrans ; le nouveau champ ci-dessous distingue l'absence.
         "gains_carriere_brute": obtenir_gains(participant),
+        "gains_carriere_valeur_reelle": gains_carriere_brute,
         "cote_score": cote,
         "jockey_score_source": jockey_score,
-        "reussite_jockey": (jockey_score * 10.0 if jockey_score != 5.0 else None),
+        # Un taux réel de 50 % donne un score 5/10 : il ne doit pas être
+        # confondu avec la valeur neutre utilisée quand la statistique manque.
+        "reussite_jockey": (jockey_score * 10.0 if jockey_score_reel else None),
         "terrain_info": terrain_info,
         "experience": experience,
         "musique_brute": musique,
-        # Critères spécifiques par spécialité (Plat / Trot attelé / Trot monté).
         "corde": corde,
         "deferre": deferre,
-        # CORRECTION (cahier des charges, section 6) : "confiance" était
-        # jusqu'ici une simple comparaison de score (voir ranking.py),
-        # jamais une vraie mesure de fiabilité des données. confiance_donnees
-        # indique, sur les 4 critères qui peuvent réellement manquer
-        # (forme/régularité, jockey, cote, gains ; l'expérience est
-        # toujours réelle, un cheval novice en est une donnée véridique),
-        # combien reposent sur une vraie observation plutôt qu'une valeur
-        # neutre par défaut.
-        "confiance_donnees": round(
-            (int(forme_reelle) + int(jockey_score_reel) + int(cote_reelle) + int(gains_reel)) / 4 * 100
-        ),
+        "confiance_donnees": confiance_donnees,
+
+        # Métadonnées V38 additives : les champs opérationnels historiques
+        # ci-dessus restent disponibles avec leur nom et leur comportement.
+        "forme_reelle": forme_reelle,
+        "regularite_reelle": regularite_reelle,
+        "nombre_performances": len(performances),
+        "source_forme": "musique" if forme_reelle else None,
+        "cote_reelle": cote_reelle,
+        "source_cote": source_cote,
+        "experience_reelle": experience_reelle,
+        "nombre_courses_carriere_brute": nombre_courses if experience_reelle else None,
+        "source_experience": source_experience,
+        "jockey_score_reel": jockey_score_reel,
+        "taux_reussite_jockey_brut": taux_jockey_brut,
+        "source_jockey": source_jockey,
+        "gains_reels": gains_reels,
+        "confiance_donnees_criteres": confiance_donnees_criteres,
+        "criteres_donnees_manquantes": criteres_manquants,
+        "tracabilite_donnees": tracabilite,
     }
 
 
@@ -745,12 +855,16 @@ def transformer_course(course, participants):
         "plus_joues": [],
         "source_plus_joues": "non disponible via API PMU",
         "source": "pmu_live",
+        "version_source": VERSION_SOURCE_PMU,
+        "tracabilite_active": True,
         "qualite_donnees": {
             "cotes": "reelles" if any(c.get("cote_brute") is not None for c in chevaux) else "indisponibles",
             "forme": "extraite_de_la_musique",
             "jockey_driver_stats": "fournies_si_presentes_par_source",
             "terrain_individuel": "non_documente_si_absent",
             "distance_individuelle": "non_documentee_si_absente",
+            "experience": "champ_pmu_verifie_ou_absent_explicitement",
+            "valeurs_defaut": "identifiees_par_cheval_dans_tracabilite_donnees",
         },
     }
 

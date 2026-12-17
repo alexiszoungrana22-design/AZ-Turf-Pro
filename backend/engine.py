@@ -1,6 +1,5 @@
 """
-=========================================================
-AZ TURF PRO - MOTEUR D'ANALYSE
+AZ TURF PRO - MOTEUR D'ANALYSE (V41 - audit qualité des signaux)
 =========================================================
 
 Structure conservée :
@@ -21,6 +20,8 @@ Fonctions principales :
     - enregistrement de la course dans l'historique
 =========================================================
 """
+
+import math
 
 from scoring import calculer_score_az
 from ranking import classer_chevaux
@@ -107,28 +108,48 @@ def generer_badges_et_radar(cheval, info_course=None):
         badges.append({"code": "TRACEE", "libelle": "Spécialiste 🎯", "couleur": "#17a2b8"})
 
 
-    musique = str(cheval.get("musique", "") or "").strip().upper()
-    cote = _float(cheval.get("cote", 20), 20)
+    musique = str(cheval.get("musique") or cheval.get("musique_brute") or "").strip().upper()
+    cote_brute = _float(cheval.get("cote_brute", 0), 0)
 
-    if ("DA" in musique or "DISQ" in musique) and cote < 8.0:
+    # Le signal RACHAT dépend d'une cote PMU brute, pas du score de cote 0-10.
+    if ("DA" in musique or "DISQ" in musique) and 0 < cote_brute < 8.0:
         badges.append({"code": "RACHAT", "libelle": "Rachat ⚡", "couleur": "#fd7e14"})
 
 
     # --- Notes Radar ---
-    forme = min(100.0, _float(cheval.get("forme", 5), 5) * 10.0)
+    forme = min(100.0, max(0.0, _float(cheval.get("forme", 5), 5) * 10.0))
 
-    dist_course = int(_float(info_c.get("distance", 2000), 2000))
-    dist_pref = int(_float(cheval.get("distance_predilection", dist_course), dist_course))
-    aptitude_dist = max(20.0, 100.0 - (abs(dist_course - dist_pref) / 5.0))
+    # Valeur neutre si l'aptitude distance individuelle n'est pas documentée.
+    # Ne plus comparer une distance à elle-même par défaut (ce qui donnait 100
+    # à tous les chevaux sans aucune information individuelle).
+    distance_brute = info_c.get("distance_course") or info_c.get("distance") or info_c.get("distanceCourse") or info_c.get("distanceMetres")
+    dist_pref_brute = cheval.get("distance_predilection")
+    if distance_brute not in (None, "") and dist_pref_brute not in (None, ""):
+        dist_course = _float(distance_brute, 0)
+        dist_pref = _float(dist_pref_brute, 0)
+        aptitude_dist = max(20.0, 100.0 - (abs(dist_course - dist_pref) / 5.0)) if dist_course > 0 and dist_pref > 0 else 50.0
+    else:
+        aptitude_dist = 50.0
 
-    jockey_score = min(100.0, max(30.0, taux_jockey * 2.0))
+    taux_jockey = _float(cheval.get("reussite_jockey"), -1)
+    if taux_jockey < 0:
+        taux_brut = _float(cheval.get("taux_reussite_jockey_brut"), -1)
+        taux_jockey = (taux_brut * 10.0 if 0 <= taux_brut <= 10 else taux_brut) if taux_brut >= 0 else 50.0
+    jockey_score = min(100.0, max(0.0, taux_jockey))
 
-    gains = _float(cheval.get("gains_carriere", 0), 0)
-    courses = max(1, int(_float(cheval.get("nombre_courses", 1), 1)))
-    classe_valeur = min(100.0, max(20.0, (gains / courses) / 100.0))
+    # Le score gains PMU est déjà normalisé sur 0-10 pour la course.
+    # Il donne un indicateur relatif, sans supposer une devise ou un volume
+    # de courses qui ne sont pas garantis dans la source.
+    gains_reels = cheval.get("gains_reels") is True
+    classe_valeur = min(100.0, max(0.0, _float(cheval.get("gains", 5), 5) * 10.0)) if gains_reels else 50.0
 
-    jours_repos = int(_float(cheval.get("jours_depuis_derniere_course", 20), 20))
-    fraicheur = 100.0 if 12 <= jours_repos <= 30 else (50.0 if jours_repos > 90 else 75.0)
+    jours_brut = cheval.get("jours_depuis_derniere_course")
+    jours_repos = _float(jours_brut, -1)
+    if jours_repos < 0:
+        fraicheur = 50.0
+    else:
+        jours_repos = int(jours_repos)
+        fraicheur = 100.0 if 12 <= jours_repos <= 30 else (50.0 if jours_repos > 90 else 75.0)
 
 
     radar = {
@@ -155,7 +176,7 @@ def calculer_indice_premium(cheval, info_course=None, discipline="TROT", analyse
     les bonus Premium eux-mêmes (ex: "bonus_outsider_chaud"). Sans
     calibration, comportement strictement identique à avant.
     """
-    calibration = calibration or {}
+    calibration = calibration if isinstance(calibration, dict) else {}
     # Les bonus Premium utilisent les facteurs de la même spécialité que
     # l'Indice AZ. Les anciennes calibrations plates restent compatibles.
     try:
@@ -166,8 +187,10 @@ def calculer_indice_premium(cheval, info_course=None, discipline="TROT", analyse
             calibration = facteurs_discipline.get(specialite_premium, {})
         elif isinstance(calibration.get(specialite_premium), dict):
             calibration = calibration.get(specialite_premium) or {}
+        if not isinstance(calibration, dict):
+            calibration = {}
     except Exception:
-        pass
+        calibration = {}
 
     indice_az = _float(
         cheval.get("indice_az", 0),
@@ -198,45 +221,8 @@ def calculer_indice_premium(cheval, info_course=None, discipline="TROT", analyse
         5
     )
 
-    # -----------------------------------------------------
-    # Performances récentes
-    # -----------------------------------------------------
-
-    performances = cheval.get("performances") or []
-
-    bonnes_places = 0
-
-    if isinstance(performances, (list, tuple)):
-
-        for performance in performances:
-
-            if isinstance(
-                performance,
-                (int, float)
-            ):
-
-                if performance <= 3:
-                    bonnes_places += 1
-
-                continue
-
-            if isinstance(
-                performance,
-                str
-            ):
-
-                texte = performance.strip()
-
-                try:
-
-                    valeur = float(texte)
-
-                    if valeur <= 3:
-                        bonnes_places += 1
-
-                except (TypeError, ValueError):
-
-                    pass
+    # Les performances récentes (Top 3) sont déjà intégrées à indice_az
+    # par scoring.calculer_score_az. Ne pas les ajouter une seconde fois ici.
 
     # -----------------------------------------------------
     # Bonus outsider chaud
@@ -259,7 +245,14 @@ def calculer_indice_premium(cheval, info_course=None, discipline="TROT", analyse
         and regularite >= 7.0
     ):
 
-        bonus_outsider_chaud = 8.0 * calibration.get("bonus_outsider_chaud", 1.0)
+        try:
+            facteur_outsider = float(calibration.get("bonus_outsider_chaud", 1.0))
+            if not math.isfinite(facteur_outsider):
+                facteur_outsider = 1.0
+            facteur_outsider = max(0.80, min(1.20, facteur_outsider))
+        except (TypeError, ValueError, OverflowError):
+            facteur_outsider = 1.0
+        bonus_outsider_chaud = 8.0 * facteur_outsider
 
     # -----------------------------------------------------
     # Bonus Experts
@@ -277,10 +270,12 @@ def calculer_indice_premium(cheval, info_course=None, discipline="TROT", analyse
     # connue (jamais inventée), sinon aucun bonus n'est appliqué plutôt
     # que d'en simuler un.
     dist_pref_brute = cheval.get("distance_predilection")
-    if dist_pref_brute not in (None, ""):
-        dist_course = int(_float(info_c.get("distance", 2000), 2000))
-        dist_pref = int(_float(dist_pref_brute, dist_course))
-        if abs(dist_course - dist_pref) <= 200:
+    dist_course_brute = (info_c.get("distance_course") or info_c.get("distance")
+                         or info_c.get("distanceCourse") or info_c.get("distanceMetres"))
+    if dist_pref_brute not in (None, "") and dist_course_brute not in (None, ""):
+        dist_course = _float(dist_course_brute, 0)
+        dist_pref = _float(dist_pref_brute, 0)
+        if dist_course > 0 and dist_pref > 0 and abs(dist_course - dist_pref) <= 200:
             bonus_expert += 10.0
 
     # CORRECTION : le déferrage était compté 3 fois au total dans le
@@ -338,7 +333,6 @@ def calculer_indice_premium(cheval, info_course=None, discipline="TROT", analyse
     # n'a plus d'autre usage dans cette fonction.
     indice_premium = (
         indice_az
-        + (bonnes_places * 2.0)
         + bonus_outsider_chaud
         + bonus_expert
         + bonus_smart_money
@@ -372,7 +366,7 @@ def lancer_analyse(
     try:
         from archive_store import lire_calibration
         _calib = lire_calibration()
-        if _calib:
+        if isinstance(_calib, dict) and isinstance(_calib.get("facteurs"), dict):
             calibration_facteurs = _calib.get("facteurs") or {}
     except Exception:
         calibration_facteurs = {}

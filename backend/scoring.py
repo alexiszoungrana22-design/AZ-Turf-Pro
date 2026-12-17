@@ -1,5 +1,5 @@
 """
-AZ TURF PRO - SCORING AVANCÉ (Optimisé 85%)
+AZ TURF PRO - SCORING AVANCÉ (V41 - audit qualité des signaux)
 Fichier complet à remplacer : scoring.py
 
 Enrichi avec des critères propres à chacune des 4 spécialités reconnues par
@@ -13,16 +13,31 @@ fichier peut donc désormais réellement les exploiter.
 """
 
 
+import math
+
+
 def _num(valeur, defaut=0.0):
-    """Conversion sûre vers float : traite aussi bien une clé absente
-    qu'une valeur explicitement None ou vide (jamais renvoyée telle
-    quelle dans un calcul, contrairement à dict.get(cle, defaut))."""
+    """Conversion sûre vers float, y compris contre NaN et l'infini."""
     if valeur is None or valeur == "":
         return defaut
     try:
-        return float(valeur)
-    except (TypeError, ValueError):
+        nombre = float(valeur)
+        return nombre if math.isfinite(nombre) else defaut
+    except (TypeError, ValueError, OverflowError):
         return defaut
+
+
+def _facteur_calibration(calibration, cle):
+    """Accepte uniquement un multiplicateur numérique prudent (±20 %)."""
+    if not isinstance(calibration, dict):
+        return 1.0
+    try:
+        valeur = float(calibration.get(cle, 1.0))
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(valeur):
+        return 1.0
+    return max(0.80, min(1.20, valeur))
 
 
 def classifier_discipline(discipline):
@@ -55,7 +70,7 @@ def calculer_score_az(cheval, discipline="TROT", calibration=None):
     """
     score = 0
     specialite = classifier_discipline(discipline)
-    calibration = calibration or {}
+    calibration = calibration if isinstance(calibration, dict) else {}
     # Nouveau format : facteurs isolés par spécialité. Ancien format plat
     # conservé pour assurer la compatibilité avec les calibrations existantes.
     facteurs_discipline = calibration.get("facteurs_par_discipline") if isinstance(calibration, dict) else None
@@ -63,9 +78,11 @@ def calculer_score_az(cheval, discipline="TROT", calibration=None):
         calibration = facteurs_discipline.get(specialite, {})
     elif isinstance(calibration.get(specialite), dict):
         calibration = calibration.get(specialite) or {}
+    if not isinstance(calibration, dict):
+        calibration = {}
 
     def _cal(critere, coef):
-        return coef * calibration.get(critere, 1.0)
+        return coef * _facteur_calibration(calibration, critere)
 
     # --- 1. PONDÉRATION PAR SPÉCIALITÉ ---
     if specialite == "ATTELE":
@@ -137,7 +154,7 @@ def calculer_score_az(cheval, discipline="TROT", calibration=None):
     # directement (ex. tests, ou données saisies manuellement).
     if specialite in ("ATTELE", "MONTE"):
         deferrage = str(cheval.get("deferre", "") or "").strip().upper()
-        facteur_deferrage = calibration.get("bonus_deferrage", 1.0)
+        facteur_deferrage = _facteur_calibration(calibration, "bonus_deferrage")
         if deferrage in ("D4", "DÉFERRÉ 4 PIEDS", "D4_4"):
             score += 18.0 * facteur_deferrage  # Gros bonus pour déferré des 4
         elif deferrage in ("DP", "DA", "DÉFERRÉ ANTÉRIEURS", "DÉFERRÉ POSTÉRIEURS"):
@@ -146,7 +163,7 @@ def calculer_score_az(cheval, discipline="TROT", calibration=None):
     # --- 4. CORDE / STALLE (PLAT UNIQUEMENT) ---
     if specialite == "PLAT":
         num_corde = cheval.get("corde")
-        if isinstance(num_corde, (int, float)) and num_corde <= 4:
+        if isinstance(num_corde, (int, float)) and 1 <= num_corde <= 4:
             score += 12.0  # Corde favorable (1 à 4)
 
     # --- 5. BONUS PERFORMANCES RÉCENTES (TOP 3) ---
