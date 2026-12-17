@@ -7,6 +7,7 @@
 # Compatible avec api.py : charger_course_pmu(date, reunion=None, course_numero=None)
 
 import math
+import re
 import requests
 from datetime import datetime
 
@@ -130,34 +131,30 @@ def _premiere_valeur_reelle(donnees, cles, minimum=None):
 
 
 def extraire_positions(musique):
+    """Extrait la musique PMU en conservant aussi les issues défavorables.
+
+    Les codes 0a, Da, Aa, Ta et Ra étaient auparavant ignorés, ce qui
+    pouvait surestimer la forme récente. Ils sont représentés par 10,
+    valeur proxy correspondant à un résultat hors du Top 9.
+    """
     if not musique:
         return []
 
     texte = str(musique).upper()
+    tokens = re.findall(r"(\d{1,2}|D|A|T|R)(?:[A-Z])?", texte)
     positions = []
-    nombre = ""
-
-    for caractere in texte:
-        if caractere.isdigit():
-            nombre += caractere
-        else:
-            if nombre:
-                try:
-                    position = int(nombre)
-                    if position > 0:
-                        positions.append(position)
-                except ValueError:
-                    pass
-                nombre = ""
-
-    if nombre:
+    for token in tokens:
+        if token in {"D", "A", "T", "R"}:
+            positions.append(10)
+            continue
         try:
-            position = int(nombre)
-            if position > 0:
-                positions.append(position)
-        except ValueError:
-            pass
-
+            valeur = int(token)
+        except (TypeError, ValueError):
+            continue
+        if valeur == 0:
+            positions.append(10)
+        elif valeur > 0:
+            positions.append(valeur)
     return positions
 
 
