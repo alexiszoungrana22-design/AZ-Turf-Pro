@@ -51,28 +51,30 @@ def executer_calibration_automatique():
             dernier_nombre = int(cur.fetchone()[0])
 
         lignes = lire_archive_pour_validation(5000)
-        nombre = len(lignes)
+        # Le seuil porte sur les courses réellement exploitables après
+        # normalisation et dédoublonnage, pas sur le nombre brut de lignes SQL.
+        evaluation = evaluer_calibration_hors_echantillon(lignes)
+        nombre = int(evaluation.get("courses_valides", 0) or 0)
         if nombre < MIN_COURSES_TOTAL:
-            # Ne pas avancer le compteur : dès que le seuil de 50 est atteint,
-            # la première validation doit pouvoir se lancer immédiatement.
             return {
-                "status": "en_attente", "courses_terminees": nombre,
-                "seuil_requis": MIN_COURSES_TOTAL,
-                "raison": "historique_insuffisant_aucune_activation",
+                "status": "en_attente", "courses_terminees": len(lignes),
+                "courses_valides": nombre, "seuil_requis": MIN_COURSES_TOTAL,
+                "diagnostic": evaluation,
+                "raison": "historique_exploitable_insuffisant_aucune_activation",
             }
         if nombre - dernier_nombre < NOUVELLES_COURSES_AVANT_REEVALUATION:
             return {
-                "status": "ignoree", "courses_terminees": nombre,
+                "status": "ignoree", "courses_terminees": len(lignes),
+                "courses_valides": nombre,
                 "prochain_controle_apres_nouvelles_courses": max(0, NOUVELLES_COURSES_AVANT_REEVALUATION - (nombre - dernier_nombre)),
             }
 
-        evaluation = evaluer_calibration_hors_echantillon(lignes)
         test_count = int(evaluation.get("courses_test_evaluees", 0) or 0)
         if evaluation.get("status") != "success" or test_count < MIN_COURSES_TEST:
             _memoriser_evaluation(conn_verrou, nombre)
             return {
                 "status": "refusee", "raison": "validation_insuffisante",
-                "courses_terminees": nombre, "courses_test_evaluees": test_count,
+                "courses_terminees": len(lignes), "courses_valides": nombre, "courses_test_evaluees": test_count,
                 "evaluation": evaluation,
             }
 
@@ -84,7 +86,7 @@ def executer_calibration_automatique():
             _memoriser_evaluation(conn_verrou, nombre)
             return {
                 "status": "conservee", "raison": "candidate_non_superieure_ou_regression_detectee",
-                "courses_terminees": nombre, "evaluation": evaluation,
+                "courses_terminees": len(lignes), "courses_valides": nombre, "evaluation": evaluation,
             }
 
         facteurs = evaluation.get("facteurs_candidats") or {}
@@ -95,12 +97,13 @@ def executer_calibration_automatique():
         ok = enregistrer_calibration(
             facteurs,
             int(evaluation.get("courses_apprentissage", 0)),
-            sum(len(row.get("chevaux_json") or []) for row in lignes[:int(len(lignes) * 0.70)]),
+            int(evaluation.get("chevaux_apprentissage", 0) or 0),
         )
         _memoriser_evaluation(conn_verrou, nombre)
         return {
             "status": "activee" if ok else "erreur_enregistrement",
-            "courses_terminees": nombre,
+            "courses_terminees": len(lignes),
+            "courses_valides": nombre,
             "courses_test_evaluees": test_count,
             "ecart_points": ecarts,
             "facteurs_actives": bool(ok),

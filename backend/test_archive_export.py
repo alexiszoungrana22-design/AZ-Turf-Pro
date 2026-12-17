@@ -339,7 +339,7 @@ class TestRouteAuthentification(unittest.TestCase):
     """La route doit contrôler l'admin AVANT toute autre instruction."""
 
     def test_require_admin_premiere_instruction(self):
-        src = (ROOT / "api.py").read_text(encoding="utf-8")
+        src = (ROOT / "backend" / "api.py").read_text(encoding="utf-8")
         tree = ast.parse(src)
         fn = next(n for n in ast.walk(tree)
                   if isinstance(n, ast.FunctionDef) and n.name == "archive_courses")
