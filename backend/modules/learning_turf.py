@@ -70,7 +70,28 @@ BORNE_AJUSTEMENT = 0.20  # ±20% maximum autour de 1.0
 
 
 def _numero_str(v):
-    return str(v) if v is not None else None
+    """Identifiant cheval compatible avec les formats PMU et historiques."""
+    if isinstance(v, dict):
+        v = v.get("numero", v.get("numPmu", v.get("number", v.get("num"))))
+    if v is None:
+        return None
+    texte = str(v).strip()
+    return texte or None
+
+
+def _normaliser_liste(value, champs_enveloppe=()):
+    if isinstance(value, str):
+        import json
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return []
+    if isinstance(value, dict):
+        for champ in champs_enveloppe:
+            if isinstance(value.get(champ), list):
+                value = value[champ]
+                break
+    return value if isinstance(value, (list, tuple)) else []
 
 
 def calculer_calibration(lignes_archive, seuil_min=SEUIL_MIN_COURSES):
@@ -92,11 +113,22 @@ def calculer_calibration(lignes_archive, seuil_min=SEUIL_MIN_COURSES):
     courses_utilisables = 0
 
     for ligne in lignes_archive or []:
-        chevaux = ligne.get("chevaux_json")
-        arrivee = ligne.get("arrivee_json")
-        if not isinstance(chevaux, list) or not chevaux or not isinstance(arrivee, list) or not arrivee:
+        chevaux = _normaliser_liste(ligne.get("chevaux_json"), ("chevaux", "partants", "runners"))
+        arrivee = _normaliser_liste(ligne.get("arrivee_json"), ("arrivee", "ordre_arrivee", "ordre", "classement", "numeros"))
+        chevaux_normalises = []
+        for cheval in chevaux:
+            if not isinstance(cheval, dict):
+                continue
+            numero = _numero_str(cheval)
+            if numero is None:
+                continue
+            copie = dict(cheval)
+            copie["numero"] = numero
+            chevaux_normalises.append(copie)
+        chevaux = chevaux_normalises
+        if not chevaux or not arrivee:
             continue
-        top5 = {_numero_str(n) for n in arrivee[:5]}
+        top5 = {n for n in (_numero_str(v) for v in arrivee[:5]) if n is not None}
         if not top5:
             continue
 
@@ -104,7 +136,7 @@ def calculer_calibration(lignes_archive, seuil_min=SEUIL_MIN_COURSES):
         for cheval in chevaux:
             if not isinstance(cheval, dict):
                 continue
-            numero = _numero_str(cheval.get("numero"))
+            numero = _numero_str(cheval)
             place = numero is not None and numero in top5
             for critere in CRITERES_CALIBRABLES:
                 valeur = cheval.get(critere)
@@ -252,8 +284,16 @@ def calculer_calibrations_par_discipline(lignes_archive, seuil_min=SEUIL_MIN_COU
     groupes = {}
     for ligne in lignes_archive or []:
         course = ligne.get("course_json") or {}
+        if isinstance(course, str):
+            import json
+            try:
+                course = json.loads(course)
+            except (TypeError, ValueError):
+                course = {}
+        if not isinstance(course, dict):
+            course = {}
         discipline_brute = (course.get("specialite") or course.get("discipline")
-                            or course.get("type_course") or "")
+                            or course.get("type_course") or course.get("type") or "")
         discipline = classifier_discipline(discipline_brute)
         groupes.setdefault(discipline, []).append(ligne)
 
