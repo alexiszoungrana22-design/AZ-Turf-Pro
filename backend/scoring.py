@@ -168,11 +168,17 @@ def calculer_score_az(cheval, discipline="TROT", calibration=None):
 
     # --- 5. BONUS PERFORMANCES RÉCENTES (TOP 3) ---
     performances = cheval.get("performances", [])
-    if performances:
-        bonnes_places = 0
-        for place in performances:
-            if isinstance(place, (int, float)) and place <= 3:
-                bonnes_places += 1
+    if isinstance(performances, (list, tuple)):
+        # Cohérence avec calculer_forme() : seuls les cinq résultats les
+        # plus récents sont pris en compte. La musique PMU peut contenir
+        # davantage d'historique ; compter toute la carrière ici accordait
+        # un bonus cumulatif potentiellement dominant (+6 par ancien podium).
+        performances_recentes = performances[:5]
+        bonnes_places = sum(
+            1 for place in performances_recentes
+            if isinstance(place, (int, float)) and math.isfinite(float(place))
+            and 1 <= float(place) <= 3
+        )
         score += bonnes_places * 6.0
 
     return round(score, 2)
